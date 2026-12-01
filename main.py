@@ -41,6 +41,12 @@ def parse_args() -> argparse.Namespace:
         "--file", type=Path, help="Specific HDF5 recording for preview mode"
     )
     parser.add_argument(
+        "--output-image",
+        type=Path,
+        default=Path("median_filter_preview.png"),
+        help="Output chart path for preview mode (default: median_filter_preview.png)",
+    )
+    parser.add_argument(
         "--filter-window",
         type=int,
         default=5,
@@ -94,7 +100,34 @@ def parse_args() -> argparse.Namespace:
         help="Path to save the best model checkpoint",
     )
 
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.filter_window < 1 or args.filter_window % 2 == 0:
+        parser.error("--filter-window must be a positive odd integer")
+    if args.subcarrier < 0:
+        parser.error("--subcarrier must be zero or greater")
+    return args
+
+
+def run_preview_pipeline(args: argparse.Namespace) -> None:
+    """Load one recording, apply median filtering, and save a before/after dB comparison plot."""
+    source = find_recording(args.input_dir, args.file)
+    amplitudes = load_csi_amplitudes(source)
+    filtered = apply_median_filter(amplitudes, args.filter_window)
+
+    before_db = amplitude_to_decibels(select_subcarrier_trace(amplitudes, args.subcarrier))
+    after_db = amplitude_to_decibels(select_subcarrier_trace(filtered, args.subcarrier))
+
+    output_image = args.output_image.resolve()
+    plot_filter_comparison(
+        before_db,
+        after_db,
+        output_image,
+        source.name,
+        args.subcarrier,
+        args.filter_window,
+    )
+    print(f"Recording: {source}")
+    print(f"Chart: {output_image}")
 
 
 def run_training_pipeline(args: argparse.Namespace) -> None:

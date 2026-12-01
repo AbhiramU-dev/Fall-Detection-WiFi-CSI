@@ -1,11 +1,9 @@
 from pathlib import Path
-import h5py
 import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-from preprocessing.io import load_csi_amplitudes
-from preprocessing.median_filter import apply_median_filter
+from preprocessing import load_csi_recording, window_csi_amplitudes
 
 
 class H5CSIDataset(Dataset):
@@ -43,13 +41,13 @@ class H5CSIDataset(Dataset):
         else:
             raise ValueError("No valid windowed samples extracted from HDF5 files.")
 
-    def _extract_label(self, h5_path: Path, h5_file: h5py.File) -> int:
+    def _extract_label(self, h5_path: Path, attrs: dict[str, object]) -> int:
         """Helper to extract action class from HDF5 attributes or path components."""
         # 1. Try reading label attribute if stored inside the HDF5 metadata
-        if "label" in h5_file.attrs:
-            return int(h5_file.attrs["label"])
-        if "action" in h5_file.attrs:
-            return int(h5_file.attrs["action"])
+        if "label" in attrs:
+            return int(attrs["label"])
+        if "action" in attrs:
+            return int(attrs["action"])
 
         # 2. Inspect path components from file location upward (excluding root dataset folder)
         parts = [p.lower() for p in h5_path.parts]
@@ -80,35 +78,17 @@ class H5CSIDataset(Dataset):
         filter_window: int,
     ) -> None:
         for filepath in h5_files:
-            with h5py.File(filepath, "r") as f:
-                amplitudes = load_csi_amplitudes(filepath)
-
-                if apply_filter:
-                    amplitudes = apply_median_filter(
-                        amplitudes, window_size=filter_window
-                    )
-
-                amplitudes = amplitudes / 256.0
-                label = self._extract_label(filepath, f)
-
-                num_packets = amplitudes.shape[0]
-                for start_idx in range(
-                    0, num_packets - self.window_size + 1, self.stride
-                ):
-                    end_idx = start_idx + self.window_size
-                    window = amplitudes[start_idx:end_idx]
-
-                    if window.ndim == 2:
-                        window = np.expand_dims(window.T, axis=0)
-                    elif window.ndim == 3:
-                        _, d1, d2 = window.shape
-                        if d2 in [1, 2, 3, 4] and d1 > d2:
-                            window = np.transpose(window, (2, 1, 0))
-                        else:
-                            window = np.transpose(window, (1, 2, 0))
-
-                    self.samples.append(window)
-                    self.labels.append(label)
+            amplitudes, attrs = load_csi_recording(filepath)
+            label = self._extract_label(filepath, attrs)
+            windows, _, _ = window_csi_amplitudes(
+                amplitudes,
+                window_size=self.window_size,
+                stride=self.stride,
+                apply_filter=apply_filter,
+                filter_window=filter_window,
+            )
+            self.samples.extend(windows)
+            self.labels.extend([label] * len(windows))
 
     def __len__(self) -> int:
         return len(self.samples)

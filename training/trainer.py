@@ -1,8 +1,45 @@
-import os
 from pathlib import Path
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
+
+
+def _run_epoch(
+    model: nn.Module,
+    dataloader: DataLoader,
+    criterion: nn.Module,
+    device: torch.device,
+    optimizer: torch.optim.Optimizer | None = None,
+) -> tuple[float, float]:
+    """Run one training (when optimizer is provided) or evaluation epoch."""
+    is_training = optimizer is not None
+    model.train(is_training)
+    running_loss = 0.0
+    correct_preds = 0
+    total_samples = 0
+
+    with torch.set_grad_enabled(is_training):
+        for x, y in dataloader:
+            x, y = x.to(device), y.to(device)
+
+            if is_training:
+                optimizer.zero_grad()
+
+            logits = model(x)
+            loss = criterion(logits, y)
+
+            if is_training:
+                loss.backward()
+                optimizer.step()
+
+            running_loss += loss.item() * x.size(0)
+            preds = torch.argmax(logits, dim=1)
+            correct_preds += (preds == y).sum().item()
+            total_samples += x.size(0)
+
+    epoch_loss = running_loss / total_samples
+    epoch_acc = correct_preds / total_samples
+    return epoch_loss, epoch_acc
 
 
 def train_one_epoch(
@@ -13,28 +50,7 @@ def train_one_epoch(
     device: torch.device,
 ) -> tuple[float, float]:
     """Runs one training epoch over the dataset."""
-    model.train()
-    running_loss = 0.0
-    correct_preds = 0
-    total_samples = 0
-
-    for x, y in dataloader:
-        x, y = x.to(device), y.to(device)
-
-        optimizer.zero_grad()
-        logits = model(x)
-        loss = criterion(logits, y)
-        loss.backward()
-        optimizer.step()
-
-        running_loss += loss.item() * x.size(0)
-        preds = torch.argmax(logits, dim=1)
-        correct_preds += (preds == y).sum().item()
-        total_samples += x.size(0)
-
-    epoch_loss = running_loss / total_samples
-    epoch_acc = correct_preds / total_samples
-    return epoch_loss, epoch_acc
+    return _run_epoch(model, dataloader, criterion, device, optimizer=optimizer)
 
 
 def validate_one_epoch(
@@ -44,26 +60,7 @@ def validate_one_epoch(
     device: torch.device,
 ) -> tuple[float, float]:
     """Evaluates model performance on the validation set."""
-    model.eval()
-    running_loss = 0.0
-    correct_preds = 0
-    total_samples = 0
-
-    with torch.no_grad():
-        for x, y in dataloader:
-            x, y = x.to(device), y.to(device)
-
-            logits = model(x)
-            loss = criterion(logits, y)
-
-            running_loss += loss.item() * x.size(0)
-            preds = torch.argmax(logits, dim=1)
-            correct_preds += (preds == y).sum().item()
-            total_samples += x.size(0)
-
-    epoch_loss = running_loss / total_samples
-    epoch_acc = correct_preds / total_samples
-    return epoch_loss, epoch_acc
+    return _run_epoch(model, dataloader, criterion, device)
 
 
 def run_training(
@@ -89,7 +86,7 @@ def run_training(
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
 
     best_val_loss = float("inf")
-    os.makedirs(os.path.dirname(save_path), exist_ok=True)
+    Path(save_path).parent.mkdir(parents=True, exist_ok=True)
 
     print(f"Starting training on device: {device}")
     print("-" * 65)

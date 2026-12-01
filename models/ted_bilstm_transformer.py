@@ -101,7 +101,7 @@ class TedNetBiLSTMTransformer(nn.Module):
 
     def forward(self, x):
         # x shape: (Batch, Antenna, Subcarrier, Time_Steps)
-        batch_size, _, _, seq_len = x.shape
+        _, _, _, seq_len = x.shape
 
         # Step 1: CNN Spatial-Frequency Extraction
         # Output: (Batch, Time_Steps, 384)

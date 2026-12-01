@@ -1,11 +1,9 @@
 from pathlib import Path
-import h5py
 import numpy as np
 import torch
 
 from models.ted_bilstm_transformer import TedNetBiLSTMTransformer
-from preprocessing.io import load_csi_amplitudes
-from preprocessing.median_filter import apply_median_filter
+from preprocessing import load_csi_amplitudes, window_csi_amplitudes
 
 
 class FallDetector:
@@ -20,7 +18,9 @@ class FallDetector:
             device if device else ("cuda" if torch.cuda.is_available() else "cpu")
         )
 
-        checkpoint = torch.load(checkpoint_path, map_location=self.device)
+        checkpoint = torch.load(
+            checkpoint_path, map_location=self.device, weights_only=True
+        )
         state_dict = (
             checkpoint["model_state_dict"]
             if isinstance(checkpoint, dict) and "model_state_dict" in checkpoint
@@ -75,58 +75,46 @@ class FallDetector:
             min_consecutive_fall_windows = max(4, int(window_size / stride))
 
         amplitudes = load_csi_amplitudes(h5_path)
-        amplitudes = apply_median_filter(amplitudes, window_size=filter_window)
-        amplitudes = amplitudes / 256.0
+        windows, frame_ranges, num_packets = window_csi_amplitudes(
+            amplitudes,
+            window_size=window_size,
+            stride=stride,
+            apply_filter=True,
+            filter_window=filter_window,
+        )
 
-        num_packets = amplitudes.shape[0]
-        if num_packets < window_size:
+        if not windows:
             return {
                 "file_name": h5_path.name,
                 "error": f"File has only {num_packets} frames (requires {window_size}).",
             }
 
+        batch_tensor = torch.tensor(np.array(windows), dtype=torch.float32).to(
+            self.device
+        )
+        with torch.no_grad():
+            logits = self.model(batch_tensor)
+            all_probs = torch.softmax(logits, dim=1).cpu().numpy()
+
         window_results = []
         fall_probs = []
+        for window_idx, ((start_idx, end_idx), probs) in enumerate(
+            zip(frame_ranges, all_probs)
+        ):
+            pred_class = int(np.argmax(probs))
+            is_fall_pred = pred_class == self.fall_class_idx
+            f_prob = float(probs[self.fall_class_idx])
 
-        with torch.no_grad():
-            window_idx = 0
-            for start_idx in range(0, num_packets - window_size + 1, stride):
-                end_idx = start_idx + window_size
-                window = amplitudes[start_idx:end_idx]
-
-                if window.ndim == 2:
-                    window = np.expand_dims(window.T, axis=0)
-                elif window.ndim == 3:
-                    _, d1, d2 = window.shape
-                    if d2 in [1, 2, 3, 4] and d1 > d2:
-                        window = np.transpose(window, (2, 1, 0))
-                    else:
-                        window = np.transpose(window, (1, 2, 0))
-
-                input_tensor = (
-                    torch.tensor(window, dtype=torch.float32)
-                    .unsqueeze(0)
-                    .to(self.device)
-                )
-
-                logits = self.model(input_tensor)
-                probs = torch.softmax(logits, dim=1).squeeze(0).cpu().numpy()
-
-                pred_class = int(np.argmax(probs))
-                is_fall_pred = pred_class == self.fall_class_idx
-                f_prob = float(probs[self.fall_class_idx])
-
-                fall_probs.append(f_prob)
-                window_results.append(
-                    {
-                        "window_index": window_idx,
-                        "start_frame": start_idx,
-                        "end_frame": end_idx,
-                        "is_fall": is_fall_pred,
-                        "fall_prob": f_prob,
-                    }
-                )
-                window_idx += 1
+            fall_probs.append(f_prob)
+            window_results.append(
+                {
+                    "window_index": window_idx,
+                    "start_frame": start_idx,
+                    "end_frame": end_idx,
+                    "is_fall": is_fall_pred,
+                    "fall_prob": f_prob,
+                }
+            )
 
         total_windows = len(window_results)
 

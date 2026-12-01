@@ -1,2 +1,4 @@
-__pycache__
-FallDetection_DATA
+__pycache__/
+*.py[cod]
+.venv/
+FallDetection_DATA/

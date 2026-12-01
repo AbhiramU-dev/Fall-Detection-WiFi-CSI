@@ -28,12 +28,13 @@ def find_recording(input_dir: Path, recording_path: Path | None = None) -> Path:
     return recordings[0]
 
 
-def load_csi_amplitudes(recording_path: Path) -> np.ndarray:
-    """Load and validate CSI_amps shaped (channels, time[, antennas])."""
+def load_csi_recording(recording_path: Path) -> tuple[np.ndarray, dict[str, object]]:
+    """Load and validate CSI_amps shaped (channels, time[, antennas]) alongside root attributes."""
     with h5py.File(recording_path, "r") as recording:
         if "CSI_amps" not in recording:
             raise KeyError(f"{recording_path} does not contain a root-level CSI_amps dataset")
         amplitudes = recording["CSI_amps"][...]
+        attrs = dict(recording.attrs)
 
     if amplitudes.ndim not in (2, 3):
         raise ValueError(
@@ -41,4 +42,10 @@ def load_csi_amplitudes(recording_path: Path) -> np.ndarray:
         )
     if np.any(amplitudes < 0):
         raise ValueError("CSI_amps contains negative values; expected amplitudes")
+    return amplitudes, attrs
+
+
+def load_csi_amplitudes(recording_path: Path) -> np.ndarray:
+    """Load and validate CSI_amps shaped (channels, time[, antennas])."""
+    amplitudes, _ = load_csi_recording(recording_path)
     return amplitudes
